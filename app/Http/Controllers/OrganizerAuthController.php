@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\OrganizerLoginRequest;
 use App\Models\Organizer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -16,14 +17,11 @@ class OrganizerAuthController extends Controller
         return response()->view('auth.login')->header('Cache-Control', 'no-store, no-cache, must-revalidate');
     }
 
-    public function login(Request $request)
+    public function login(OrganizerLoginRequest $request)
     {
-        $email = trim((string) $request->input('email', ''));
-        $password = (string) $request->input('password', '');
-        $organizer = filter_var($email, FILTER_VALIDATE_EMAIL)
-            ? Organizer::where('email', $email)->first()
-            : null;
-        if (!$organizer || !Hash::check($password, $organizer->password_hash)) {
+        $data = $request->validated();
+        $organizer = Organizer::where('email', $data['email'])->first();
+        if (!$organizer || !Hash::check($data['password'], $organizer->password_hash)) {
             return back()->withInput($request->only('email'))->withErrors([
                 'login' => 'Email or password not correct',
             ]);

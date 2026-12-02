@@ -2,10 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\Api\AttendeeRegistrationRequest;
+use App\Http\Requests\Api\EventRatingRequest;
+use App\Http\Requests\Api\SessionRatingRequest;
+use App\Http\Requests\AttendeeLoginRequest;
 use App\Models\Attendee;
 use App\Models\Event;
 use App\Models\EventRating;
-use App\Models\EventSession;
 use App\Models\EventTicket;
 use App\Models\Organizer;
 use App\Models\Registration;
@@ -13,7 +16,6 @@ use App\Models\SessionRating;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Validator;
 
 class AttendeeApiController extends Controller
 {
@@ -69,13 +71,11 @@ class AttendeeApiController extends Controller
         ]);
     }
 
-    public function login(Request $request)
+    public function login(AttendeeLoginRequest $request)
     {
-        $lastname = trim((string) $request->input('lastname', ''));
-        $registrationCode = trim((string) $request->input('registration_code', ''));
-        if ($lastname === '' || !preg_match('/^[A-Za-z0-9]{6}$/', $registrationCode)) {
-            return response()->json(['message' => 'Invalid login'], 401);
-        }
+        $data = $request->validated();
+        $lastname = $data['lastname'];
+        $registrationCode = $data['registration_code'];
         $attendee = Attendee::whereRaw('LOWER(lastname) = ?', [strtolower($lastname)])
             ->whereRaw('UPPER(registration_code) = ?', [strtoupper($registrationCode)])->first();
         if (!$attendee) return response()->json(['message' => 'Invalid login'], 401);
@@ -100,29 +100,12 @@ class AttendeeApiController extends Controller
         return response()->json(['message' => 'Logout success']);
     }
 
-    public function register(Request $request, string $organizerSlug, string $eventSlug)
+    public function register(AttendeeRegistrationRequest $request, string $organizerSlug, string $eventSlug)
     {
-        $attendee = $this->attendeeForToken((string) $request->query('token', ''));
-        if (!$attendee) return response()->json(['message' => 'User not logged in'], 401);
-        $organizer = Organizer::where('slug', $organizerSlug)->first();
-        $event = $organizer?->events()->where('slug', $eventSlug)->first();
-        if (!$event) return response()->json(['message' => 'Event not found'], 404);
-
-        $validator = Validator::make($request->all(), [
-            'ticket_id' => ['required', 'integer'],
-            'session_ids' => ['sometimes', 'array'],
-            'session_ids.*' => ['integer', 'distinct'],
-        ]);
-        if ($validator->fails()) return response()->json(['message' => 'Invalid registration data'], 422);
-        $data = $validator->validated();
+        $attendee = $request->attendeeRecord();
+        $event = $request->eventRecord();
+        $data = $request->validated();
         $sessionIds = array_map('intval', $data['session_ids'] ?? []);
-        if ($sessionIds) {
-            $validCount = EventSession::whereIn('id', $sessionIds)
-                ->whereHas('room.channel', fn ($q) => $q->where('event_id', $event->id))->count();
-            if ($validCount !== count($sessionIds)) {
-                return response()->json(['message' => 'Invalid session selection'], 422);
-            }
-        }
 
         return DB::transaction(function () use ($event, $attendee, $data, $sessionIds) {
             $ticket = EventTicket::where('event_id', $event->id)->whereKey($data['ticket_id'])->lockForUpdate()->first();
@@ -158,16 +141,11 @@ class AttendeeApiController extends Controller
         return response()->json(['registrations' => $rows]);
     }
 
-    public function rateEvent(Request $request, string $organizerSlug, string $eventSlug)
+    public function rateEvent(EventRatingRequest $request, string $organizerSlug, string $eventSlug)
     {
-        $attendee = $this->attendeeForToken((string) $request->query('token', ''));
-        if (!$attendee) return response()->json(['message' => 'User not logged in'], 401);
-        $event = Organizer::where('slug', $organizerSlug)->first()?->events()->where('slug', $eventSlug)->first();
-        if (!$event) return response()->json(['message' => 'Event not found'], 404);
-        if (!Registration::where('attendee_id', $attendee->id)->whereHas('ticket', fn ($q) => $q->where('event_id', $event->id))->exists()) {
-            return response()->json(['message' => 'Registration required'], 403);
-        }
-        $data = $request->validate(['rating' => ['required', 'integer', 'between:1,5'], 'comment' => ['nullable', 'string', 'max:5000']]);
+        $attendee = $request->attendeeRecord();
+        $event = $request->eventRecord();
+        $data = $request->validated();
         EventRating::updateOrCreate(
             ['event_id' => $event->id, 'attendee_id' => $attendee->id],
             ['rating' => $data['rating'], 'comment' => $data['comment'] ?? null, 'rated_at' => now()]
@@ -175,16 +153,11 @@ class AttendeeApiController extends Controller
         return response()->json(['message' => 'Rating saved']);
     }
 
-    public function rateSession(Request $request, int $session)
+    public function rateSession(SessionRatingRequest $request, int $session)
     {
-        $attendee = $this->attendeeForToken((string) $request->query('token', ''));
-        if (!$attendee) return response()->json(['message' => 'User not logged in'], 401);
-        $record = EventSession::find($session);
-        if (!$record) return response()->json(['message' => 'Session not found'], 404);
-        $attended = Registration::where('attendee_id', $attendee->id)
-            ->whereHas('sessions', fn ($q) => $q->where('sessions.id', $record->id))->exists();
-        if (!$attended) return response()->json(['message' => 'Registration required'], 403);
-        $data = $request->validate(['rating' => ['required', 'integer', 'between:1,5']]);
+        $attendee = $request->attendeeRecord();
+        $record = $request->sessionRecord();
+        $data = $request->validated();
         SessionRating::updateOrCreate(
             ['session_id' => $record->id, 'attendee_id' => $attendee->id],
             ['rating' => $data['rating'], 'rated_at' => now()]
